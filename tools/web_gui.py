@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+import subprocess
 import sys
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -56,6 +57,10 @@ class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
+        if self.path == "/api/mbot/navigate":
+            self.handle_mbot_navigation()
+            return
+
         if self.path == "/api/rosbridge":
             length = int(self.headers.get("Content-Length", 0))
             if length == 0:
@@ -81,6 +86,36 @@ class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
             return
 
         self.send_error(404, "Not Found")
+
+    def handle_mbot_navigation(self) -> None:
+        """Run the local, protocol-specific client so the browser need not access a robot directly."""
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            request = json.loads(self.rfile.read(length).decode("utf-8"))
+            host = request["host"]
+            port = int(request["port"])
+            if not isinstance(host, str) or not host or not 1 <= port <= 65535:
+                raise ValueError("host and port are required")
+            executable = Path(__file__).resolve().parents[1] / "build" / "mbot_navigation"
+            if not executable.is_file():
+                raise ValueError("MBot client is not built; run make mbot_navigation")
+            command = [str(executable), "--host", host, "--port", str(port)]
+            if request.get("stop"):
+                command.append("--stop")
+            else:
+                command += ["--goal-x", str(float(request["goal_x"])), "--goal-y", str(float(request["goal_y"]))]
+            completed = subprocess.run(command, text=True, capture_output=True, timeout=15, check=False)
+            payload = {"result": completed.returncode == 0, "output": completed.stdout.strip(), "error": completed.stderr.strip()}
+        except subprocess.TimeoutExpired:
+            payload = {"result": False, "error": "MBot Bridge request timed out"}
+        except (KeyError, TypeError, ValueError) as error:
+            payload = {"result": False, "error": str(error)}
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def check_gateway(self) -> bool:
         try:

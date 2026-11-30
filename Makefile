@@ -1,11 +1,15 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -Wall -Wextra -Wpedantic -Iinclude
 
-.PHONY: build run map clean test test_heap test_middleware test_heap_services test_map test_path_planner test_challenge hub rosbridge_server gui
+.PHONY: build run map clean test test_heap test_middleware test_heap_services test_map test_path_planner test_challenge hub rosbridge_server gui mbot_navigation
 
 build: src/main.cpp include/map_producer.hpp include/path_planner.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -o build/project1 src/main.cpp
+
+mbot_navigation: src/mbot_navigation.cpp include/mbot_bridge_client.hpp include/path_planner.hpp include/middleware/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -o build/mbot_navigation src/mbot_navigation.cpp
 
 run: build
 	./build/project1

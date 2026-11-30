@@ -328,6 +328,15 @@
                     <p id="plannerStatus" style="color: var(--text-muted); font-size: .85rem;">Click cells to add or remove obstacles.</p>
                     <div class="action-buttons"><button onclick="publishPlannerMap()">Publish map</button><button class="primary" onclick="planPath()">Plan path</button></div>
                 </div>
+                <div class="card">
+                    <h2>MBot Omni Bridge</h2>
+                    <label for="mbotHost">Bridge IP address / hostname</label><input id="mbotHost" type="text" value="mbot.local" autocomplete="off">
+                    <label for="mbotPort">Bridge port</label><input id="mbotPort" type="text" value="5005" inputmode="numeric">
+                    <label>Goal X / Y (SLAM map meters)</label>
+                    <div class="btn-row"><input id="mbotGoalX" type="text" value="0"><input id="mbotGoalY" type="text" value="0"></div>
+                    <div class="action-buttons"><button class="primary" onclick="navigateMbot()">Navigate robot</button><button onclick="stopMbot()">Send zero velocity</button></div>
+                    <p id="mbotStatus" style="color: var(--text-muted); font-size: .85rem; margin-top: 10px;">Uses SLAM_MAP, SLAM_POSE, and CONTROLLER_PATH.</p>
+                </div>
             </div>
             <div class="card">
                 <h2><span>Interactive Occupancy Grid</span><span id="pathStatus" class="badge">Map not published</span></h2>
@@ -664,6 +673,8 @@
         function plannerMapPayload() { return {header:{frame_id:"map"},info:{resolution:planner.resolution,width:planner.width,height:planner.height,origin:{position:{x:planner.ox,y:planner.oy,z:0},orientation:{x:0,y:0,z:0,w:1}}},data:planner.cells}; }
         async function publishPlannerMap() { const r=await sendRpc({op:"publish",topic:"/map",msg:plannerMapPayload()});setPlannerStatus(r&&r.result?"Map published to /map.":"Could not publish map. Is the gateway running?",!(r&&r.result));return r; }
         async function planPath() { if(!await publishPlannerMap())return;const center=c=>({x:planner.ox+(c.x+.5)*planner.resolution,y:planner.oy+(c.y+.5)*planner.resolution}),s=center(planner.start),g=center(planner.goal),pose=p=>({header:{frame_id:"map"},pose:{position:{x:p.x,y:p.y,z:0},orientation:{x:0,y:0,z:0,w:1}}});const r=await sendRpc({op:"call_service",service:"/plan_path",id:"plan_"+(requestId++),args:{start:pose(s),goal:pose(g),tolerance:0}});if(!r||!r.result||!r.values||!r.values.plan){planner.path=[];renderPlannerGrid();setPlannerStatus("No path found.",true);return;}planner.path=r.values.plan.poses.map(v=>({x:Math.floor((v.pose.position.x-planner.ox)/planner.resolution),y:Math.floor((v.pose.position.y-planner.oy)/planner.resolution)}));renderPlannerGrid();setPlannerStatus("Path found: "+Math.max(0,planner.path.length-1)+" moves."); }
+        async function mbotRequest(stop) { const host=mbotHost.value.trim(),port=Number(mbotPort.value),x=Number(mbotGoalX.value),y=Number(mbotGoalY.value);if(!host||!Number.isInteger(port)||port<1||port>65535||(!stop&&(!Number.isFinite(x)||!Number.isFinite(y)))){mbotStatus.textContent="Enter a host, port, and finite goal coordinates.";mbotStatus.style.color="var(--error-color)";return;}mbotStatus.textContent=stop?"Sending zero velocity…":"Fetching map and pose, then publishing path…";mbotStatus.style.color="var(--text-muted)";try{const response=await fetch("/api/mbot/navigate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({host,port,goal_x:x,goal_y:y,stop})}),result=await response.json();mbotStatus.textContent=result.result?(result.output||"Command sent."):(result.error||"MBot navigation failed.");mbotStatus.style.color=result.result?"var(--success-color)":"var(--error-color)";}catch(error){mbotStatus.textContent="MBot request failed: "+error.message;mbotStatus.style.color="var(--error-color)";} }
+        function navigateMbot(){return mbotRequest(false);} function stopMbot(){return mbotRequest(true);}
 
         // Initialize
         checkConnection();
