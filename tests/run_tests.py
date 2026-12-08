@@ -188,8 +188,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, help="project root whose tests/ to run (default: this file's project)")
     arguments = parser.parse_args()
     root = (arguments.root or Path(__file__).resolve().parent.parent).resolve()
-    this_dir = Path(__file__).resolve().parent
-    tests_dir = this_dir if (this_dir / "rosbridge_client.py").exists() else (root / "tests")
+    tests_dir = root / "tests"
     if not tests_dir.is_dir():
         print(f"No tests/ folder in {root}.")
         return 1
