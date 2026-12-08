@@ -36,6 +36,26 @@ Whether zero velocity cancels an already-following path depends on the robot
 controller, so verify the robot has stopped.  Test in clear space at low risk and
 watch the robot's pose after publishing a path.
 
+## Escape the saved real maze
+
+`maps/current.map` is an MBot text occupancy grid.  It uses the same SLAM frame
+as the bridge: negative cells are known free, zero is unknown, and positive is
+occupied.  The client can use the robot's live `SLAM_POSE` as the start and find
+the closest reachable known-free cell bordering unknown space (a mapped maze
+opening):
+
+```bash
+make mbot_navigation
+./build/mbot_navigation --host mbot.local --port 5005 \
+  --map maps/current.map --escape
+```
+
+For a specific exit selected from the GUI (or measured from the map), replace
+`--escape` with `--goal-x X --goal-y Y`.  The saved map and current SLAM pose
+must use the same origin and resolution; the program rejects a pose or goal that
+is not in known free space.  Keep clear of the robot while testing and use **Send
+zero velocity** if needed.
+
 ## Web frontend
 
 Start the regular gateway and frontend in separate terminals:
@@ -52,6 +72,13 @@ performs the complete fetch-plan-publish flow; “Send zero velocity” sends
 `MBOT_VEL_CMD`.  The browser passes these values to the local frontend helper,
 which invokes the compiled client rather than exposing the robot connection to
 browser JavaScript.
+
+The **Real Maze Escape** panel loads `maps/current.map`.  Light pixels are known
+free, dark pixels are occupied, and gray pixels are unknown.  Click a light
+pixel to choose an exit, then click **Send selected maze exit**.  Or click
+**Nearest mapped exit** to have the client choose the closest reachable mapped
+opening from the robot's live pose.  Both actions plan against `current.map` and
+send the resulting path to `CONTROLLER_PATH`.
 
 ## FK Docker launcher
 

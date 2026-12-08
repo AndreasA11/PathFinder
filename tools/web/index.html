@@ -283,6 +283,8 @@
         .map-cell.path { background: #38bdf8; }
         .legend { display: flex; gap: 12px; flex-wrap: wrap; color: var(--text-muted); font-size: .8rem; margin: 12px 0; }
         .legend i { width: 12px; height: 12px; display: inline-block; border-radius: 2px; margin-right: 4px; vertical-align: -2px; }
+        .maze-canvas { width: 100%; max-width: 390px; aspect-ratio: 1; display: block; image-rendering: pixelated; background: #64748b; border: 1px solid var(--border-color); border-radius: 8px; cursor: crosshair; }
+        .maze-help { color: var(--text-muted); font-size: .8rem; line-height: 1.4; margin: 9px 0; }
         @media (max-width: 900px) { .planner-layout { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -336,6 +338,14 @@
                     <div class="btn-row"><input id="mbotGoalX" type="text" value="0"><input id="mbotGoalY" type="text" value="0"></div>
                     <div class="action-buttons"><button class="primary" onclick="navigateMbot()">Navigate robot</button><button onclick="stopMbot()">Send zero velocity</button></div>
                     <p id="mbotStatus" style="color: var(--text-muted); font-size: .85rem; margin-top: 10px;">Uses SLAM_MAP, SLAM_POSE, and CONTROLLER_PATH.</p>
+                </div>
+                <div class="card">
+                    <h2>Real Maze Escape</h2>
+                    <canvas id="mazeCanvas" class="maze-canvas" width="200" height="200" aria-label="Current maze map; click to choose an exit"></canvas>
+                    <p class="maze-help">Loaded from <code>maps/current.map</code>. Click a known-free area to select an exit (orange). The robot’s live SLAM pose is always the start.</p>
+                    <div class="action-buttons"><button onclick="loadMaze()">Reload maze</button><button class="primary" onclick="escapeMbot()">Nearest mapped exit</button></div>
+                    <button class="primary" style="width:100%; margin-top:12px" onclick="navigateMazeMbot()">Send selected maze exit</button>
+                    <p id="mazeStatus" style="color: var(--text-muted); font-size: .85rem; margin-top: 10px;">Loading map…</p>
                 </div>
             </div>
             <div class="card">
@@ -673,8 +683,13 @@
         function plannerMapPayload() { return {header:{frame_id:"map"},info:{resolution:planner.resolution,width:planner.width,height:planner.height,origin:{position:{x:planner.ox,y:planner.oy,z:0},orientation:{x:0,y:0,z:0,w:1}}},data:planner.cells}; }
         async function publishPlannerMap() { const r=await sendRpc({op:"publish",topic:"/map",msg:plannerMapPayload()});setPlannerStatus(r&&r.result?"Map published to /map.":"Could not publish map. Is the gateway running?",!(r&&r.result));return r; }
         async function planPath() { if(!await publishPlannerMap())return;const center=c=>({x:planner.ox+(c.x+.5)*planner.resolution,y:planner.oy+(c.y+.5)*planner.resolution}),s=center(planner.start),g=center(planner.goal),pose=p=>({header:{frame_id:"map"},pose:{position:{x:p.x,y:p.y,z:0},orientation:{x:0,y:0,z:0,w:1}}});const r=await sendRpc({op:"call_service",service:"/plan_path",id:"plan_"+(requestId++),args:{start:pose(s),goal:pose(g),tolerance:0}});if(!r||!r.result||!r.values||!r.values.plan){planner.path=[];renderPlannerGrid();setPlannerStatus("No path found.",true);return;}planner.path=r.values.plan.poses.map(v=>({x:Math.floor((v.pose.position.x-planner.ox)/planner.resolution),y:Math.floor((v.pose.position.y-planner.oy)/planner.resolution)}));renderPlannerGrid();setPlannerStatus("Path found: "+Math.max(0,planner.path.length-1)+" moves."); }
-        async function mbotRequest(stop) { const host=mbotHost.value.trim(),port=Number(mbotPort.value),x=Number(mbotGoalX.value),y=Number(mbotGoalY.value);if(!host||!Number.isInteger(port)||port<1||port>65535||(!stop&&(!Number.isFinite(x)||!Number.isFinite(y)))){mbotStatus.textContent="Enter a host, port, and finite goal coordinates.";mbotStatus.style.color="var(--error-color)";return;}mbotStatus.textContent=stop?"Sending zero velocity…":"Fetching map and pose, then publishing path…";mbotStatus.style.color="var(--text-muted)";try{const response=await fetch("/api/mbot/navigate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({host,port,goal_x:x,goal_y:y,stop})}),result=await response.json();mbotStatus.textContent=result.result?(result.output||"Command sent."):(result.error||"MBot navigation failed.");mbotStatus.style.color=result.result?"var(--success-color)":"var(--error-color)";}catch(error){mbotStatus.textContent="MBot request failed: "+error.message;mbotStatus.style.color="var(--error-color)";} }
-        function navigateMbot(){return mbotRequest(false);} function stopMbot(){return mbotRequest(true);}
+        let maze = null, mazeGoal = null;
+        function mazeMessage(text, error=false) { mazeStatus.textContent=text; mazeStatus.style.color=error?"var(--error-color)":"var(--text-muted)"; }
+        function drawMaze() { if(!maze)return; const canvas=mazeCanvas,ctx=canvas.getContext("2d"),image=ctx.createImageData(maze.display_width,maze.display_height);canvas.width=maze.display_width;canvas.height=maze.display_height;for(let i=0;i<maze.cells.length;i++){const v=maze.cells[i],p=4*i;if(v>0){image.data[p]=30;image.data[p+1]=41;image.data[p+2]=59;}else if(v<0){image.data[p]=226;image.data[p+1]=232;image.data[p+2]=240;}else{image.data[p]=100;image.data[p+1]=116;image.data[p+2]=139;}image.data[p+3]=255;}ctx.putImageData(image,0,0);if(mazeGoal){const x=(mazeGoal.x-maze.origin_x)/maze.resolution/maze.scale,y=(mazeGoal.y-maze.origin_y)/maze.resolution/maze.scale;ctx.fillStyle="#f97316";ctx.beginPath();ctx.arc(x,y,Math.max(3,maze.display_width/50),0,Math.PI*2);ctx.fill();} }
+        async function loadMaze(){mazeMessage("Loading maps/current.map…");try{const response=await fetch("/api/maze"),data=await response.json();if(!data.result)throw new Error(data.error||"Map load failed");maze=data;drawMaze();mazeMessage("Maze loaded. Click a light (known-free) cell to choose the exit.");}catch(error){mazeMessage(error.message,true);}}
+        mazeCanvas.addEventListener("click",event=>{if(!maze)return;const rect=mazeCanvas.getBoundingClientRect(),x=(event.clientX-rect.left)/rect.width*maze.display_width,y=(event.clientY-rect.top)/rect.height*maze.display_height;mazeGoal={x:maze.origin_x+(x*maze.scale+.5)*maze.resolution,y:maze.origin_y+(y*maze.scale+.5)*maze.resolution};mbotGoalX.value=mazeGoal.x.toFixed(3);mbotGoalY.value=mazeGoal.y.toFixed(3);drawMaze();mazeMessage("Selected exit at ("+mazeGoal.x.toFixed(3)+", "+mazeGoal.y.toFixed(3)+").");});
+        async function mbotRequest(stop,mazeMap=false,escape=false) { const host=mbotHost.value.trim(),port=Number(mbotPort.value),x=Number(mbotGoalX.value),y=Number(mbotGoalY.value);if(!host||!Number.isInteger(port)||port<1||port>65535||(!stop&&!escape&&(!Number.isFinite(x)||!Number.isFinite(y)))){mbotStatus.textContent="Enter a host, port, and finite goal coordinates.";mbotStatus.style.color="var(--error-color)";return;}mbotStatus.textContent=stop?"Sending zero velocity…":escape?"Finding nearest mapped exit and publishing path…":"Fetching pose and publishing path…";mbotStatus.style.color="var(--text-muted)";try{const response=await fetch("/api/mbot/navigate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({host,port,goal_x:x,goal_y:y,stop,maze_map:mazeMap,escape})}),result=await response.json(),message=result.result?(result.output||"Command sent."):(result.error||"MBot navigation failed.");mbotStatus.textContent=message;mbotStatus.style.color=result.result?"var(--success-color)":"var(--error-color)";if(mazeMap){mazeStatus.textContent=message;mazeStatus.style.color=mbotStatus.style.color;}}catch(error){mbotStatus.textContent="MBot request failed: "+error.message;mbotStatus.style.color="var(--error-color)";} }
+        function navigateMbot(){return mbotRequest(false);} function stopMbot(){return mbotRequest(true);} function navigateMazeMbot(){return mbotRequest(false,true,false);} function escapeMbot(){return mbotRequest(false,true,true);}
 
         // Initialize
         checkConnection();
@@ -682,6 +697,7 @@
         // Initial render with default preset
         callHeapify();
         resetPlannerMap();
+        loadMaze();
     </script>
 </body>
 </html>

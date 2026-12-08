@@ -20,6 +20,7 @@ DEFAULT_WEB_PORT = 8080
 DEFAULT_GATEWAY_HOST = "127.0.0.1"
 DEFAULT_GATEWAY_PORT = 9095
 WEB_ROOT = Path(__file__).resolve().parent / "web"
+CURRENT_MAZE = Path(__file__).resolve().parents[1] / "maps" / "current.map"
 
 
 class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
@@ -52,6 +53,10 @@ class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if self.path == "/api/maze":
+            self.handle_maze()
             return
 
         self.send_error(404, "Not Found")
@@ -87,6 +92,43 @@ class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
 
         self.send_error(404, "Not Found")
 
+    def handle_maze(self) -> None:
+        """Return a compact, display-only rendering of maps/current.map."""
+        try:
+            values = CURRENT_MAZE.read_text(encoding="utf-8").split()
+            if len(values) < 5:
+                raise ValueError("map header is missing")
+            origin_x, origin_y = float(values[0]), float(values[1])
+            width, height = int(values[2]), int(values[3])
+            resolution = float(values[4])
+            cells = [int(value) for value in values[5:]]
+            if width <= 0 or height <= 0 or len(cells) != width * height:
+                raise ValueError("map dimensions do not match its cells")
+            # One display pixel summarizes a 4x4 source region.  Obstacles win,
+            # then known-free cells, then unknown, so narrow walls remain visible.
+            scale = max(1, (max(width, height) + 199) // 200)
+            display_width = (width + scale - 1) // scale
+            display_height = (height + scale - 1) // scale
+            display: list[int] = []
+            for y in range(0, height, scale):
+                for x in range(0, width, scale):
+                    block = [cells[row * width + col]
+                             for row in range(y, min(y + scale, height))
+                             for col in range(x, min(x + scale, width))]
+                    display.append(1 if any(value > 0 for value in block) else (-1 if any(value < 0 for value in block) else 0))
+            payload = {"result": True, "origin_x": origin_x, "origin_y": origin_y,
+                       "resolution": resolution, "width": width, "height": height,
+                       "display_width": display_width, "display_height": display_height,
+                       "scale": scale, "cells": display}
+        except (OSError, ValueError) as error:
+            payload = {"result": False, "error": f"Could not load maps/current.map: {error}"}
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def handle_mbot_navigation(self) -> None:
         """Run the local, protocol-specific client so the browser need not access a robot directly."""
         length = int(self.headers.get("Content-Length", 0))
@@ -103,8 +145,13 @@ class RosbridgeBridgeHandler(BaseHTTPRequestHandler):
             if request.get("stop"):
                 command.append("--stop")
             else:
-                command += ["--goal-x", str(float(request["goal_x"])), "--goal-y", str(float(request["goal_y"]))]
-            completed = subprocess.run(command, text=True, capture_output=True, timeout=15, check=False)
+                if request.get("maze_map"):
+                    command += ["--map", str(CURRENT_MAZE)]
+                if request.get("escape"):
+                    command.append("--escape")
+                else:
+                    command += ["--goal-x", str(float(request["goal_x"])), "--goal-y", str(float(request["goal_y"]))]
+            completed = subprocess.run(command, text=True, capture_output=True, timeout=30, check=False)
             payload = {"result": completed.returncode == 0, "output": completed.stdout.strip(), "error": completed.stderr.strip()}
         except subprocess.TimeoutExpired:
             payload = {"result": False, "error": "MBot Bridge request timed out"}

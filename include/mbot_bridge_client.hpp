@@ -10,7 +10,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <queue>
 #include <netdb.h>
 #include <random>
 #include <stdexcept>
@@ -31,6 +33,29 @@ struct Map {
     size_t width{}, height{};
     std::vector<int8_t> cells;
 };
+
+// Read the text occupancy-grid format produced by the MBot mapping tools:
+// origin_x origin_y width height meters_per_cell, followed by signed cells.
+inline Map load_map_file(const std::string& filename) {
+    std::ifstream input(filename);
+    if (!input) throw std::runtime_error("Cannot open map file: " + filename);
+    Map map;
+    long long width = 0, height = 0;
+    if (!(input >> map.origin_x >> map.origin_y >> width >> height >> map.meters_per_cell) ||
+        !std::isfinite(map.origin_x) || !std::isfinite(map.origin_y) || !(map.meters_per_cell > 0) ||
+        width <= 0 || height <= 0 || static_cast<unsigned long long>(width) > std::numeric_limits<size_t>::max() ||
+        static_cast<unsigned long long>(height) > std::numeric_limits<size_t>::max())
+        throw std::runtime_error("Invalid map header in " + filename);
+    map.width = static_cast<size_t>(width); map.height = static_cast<size_t>(height);
+    if (map.height > std::numeric_limits<size_t>::max() / map.width) throw std::runtime_error("Map is too large");
+    map.cells.reserve(map.width * map.height);
+    long long value = 0;
+    for (size_t i = 0; i < map.width * map.height; ++i) {
+        if (!(input >> value) || value < -128 || value > 127) throw std::runtime_error("Invalid or truncated map cells in " + filename);
+        map.cells.push_back(static_cast<int8_t>(value));
+    }
+    return map;
+}
 
 inline std::string base64_encode(const std::vector<uint8_t>& input) {
     static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -185,6 +210,37 @@ inline std::vector<Pose2D> plan_to_goal(const Map& map, const Pose2D& start, dou
     std::vector<Pose2D> path; path.reserve(cells.size());
     for (size_t i = 0; i < cells.size(); ++i) { double theta = i + 1 < cells.size() ? std::atan2(static_cast<double>(cells[i + 1].y) - cells[i].y, static_cast<double>(cells[i + 1].x) - cells[i].x) : (path.empty() ? start.theta : path.back().theta); path.push_back({map.origin_x + cells[i].x * map.meters_per_cell, map.origin_y + cells[i].y * map.meters_per_cell, theta}); }
     return path;
+}
+
+// Return the closest explored free cell that touches unmapped space.  This is
+// the useful definition of a maze exit for a saved SLAM map: the robot stays
+// in known-free space and stops at the opening instead of driving into unknown.
+inline Pose2D nearest_map_exit(const Map& map, const Pose2D& start) {
+    const auto planning_map = planner_map(map); path_planner::Cell first{};
+    if (!path_planner::world_cell(planning_map, start.x, start.y, first) || !path_planner::free_cell(planning_map, first))
+        throw std::runtime_error("Robot pose is outside known free space in the selected map");
+    const size_t count = map.width * map.height;
+    std::vector<bool> visited(count, false); std::queue<path_planner::Cell> frontier;
+    frontier.push(first); visited[first.y * map.width + first.x] = true;
+    const int dx[] = {1, -1, 0, 0}; const int dy[] = {0, 0, 1, -1};
+    while (!frontier.empty()) {
+        const auto cell = frontier.front(); frontier.pop();
+        bool touches_unknown = false;
+        for (int direction = 0; direction < 4; ++direction) {
+            const long long nx = static_cast<long long>(cell.x) + dx[direction];
+            const long long ny = static_cast<long long>(cell.y) + dy[direction];
+            if (nx < 0 || ny < 0 || nx >= static_cast<long long>(map.width) || ny >= static_cast<long long>(map.height)) continue;
+            const size_t id = static_cast<size_t>(ny) * map.width + static_cast<size_t>(nx);
+            if (map.cells[id] == 0) touches_unknown = true;
+            if (!visited[id] && map.cells[id] < 0) {
+                visited[id] = true;
+                frontier.push({static_cast<size_t>(nx), static_cast<size_t>(ny)});
+            }
+        }
+        if (touches_unknown) return {map.origin_x + (static_cast<double>(cell.x) + .5) * map.meters_per_cell,
+                                    map.origin_y + (static_cast<double>(cell.y) + .5) * map.meters_per_cell, start.theta};
+    }
+    throw std::runtime_error("No reachable mapped exit was found");
 }
 
 }  // namespace mbot_bridge
